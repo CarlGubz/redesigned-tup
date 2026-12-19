@@ -1,0 +1,59 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    scroll-behavior: smooth;
+  }
+  body {
+    @apply bg-paper text-ink font-sans antialiased;
+    font-size: 1.0625rem; /* 17px base for readability */
+    line-height: 1.6;
+  }
+  h1, h2, h3 {
+    @apply font-display text-ink;
+    letter-spacing: -0.01em;
+    line-height: 1.2;
+  }
+  /* Single-column grids must shrink to the viewport instead of growing to their content
+     (grid-cols-* utilities override this since utilities load after base). */
+  .grid { grid-template-columns: minmax(0, 1fr); }
+  :focus-visible {
+    @apply outline-none ring-2 ring-gold-400 ring-offset-2 ring-offset-white;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  }
+}
+
+@layer components {
+  .container-page { @apply mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8; }
+  .card { @apply rounded-2xl bg-white shadow-card ring-1 ring-stone-200/70; }
+  .eyebrow { @apply text-xs font-semibold uppercase tracking-[0.14em] text-brand-700; }
+  .input {
+    @apply block w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-base text-ink
+      placeholder:text-stone-400 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-200
+      disabled:bg-stone-100 disabled:text-stone-500;
+  }
+  .label { @apply mb-1.5 block text-sm font-semibold text-ink-soft; }
+  .link { @apply font-semibold text-brand-700 underline decoration-brand-200 underline-offset-4 hover:decoration-brand-700; }
+
+  /* Markdown body */
+  .prose-tup { @apply text-ink-soft; }
+  .prose-tup > * + * { @apply mt-4; }
+  .prose-tup h2 { @apply mt-8 text-2xl; }
+  .prose-tup h3 { @apply mt-6 text-xl; }
+  .prose-tup a { @apply link; }
+  .prose-tup ul { @apply list-disc pl-6 space-y-1; }
+  .prose-tup ol { @apply list-decimal pl-6 space-y-1; }
+  .prose-tup strong { @apply text-ink; }
+  .prose-tup blockquote { @apply border-l-4 border-gold-400 pl-4 italic; }
+
+  /* Compact markdown inside chat bubbles */
+  .chat-md > * + * { @apply mt-2; }
+  .chat-md ul { @apply list-disc pl-5 space-y-0.5; }
+  .chat-md ol { @apply list-decimal pl-5 space-y-0.5; }
+  .chat-md a { @apply font-semibold underline underline-offset-2; }
+}
