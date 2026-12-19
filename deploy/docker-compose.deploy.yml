@@ -1,0 +1,66 @@
+# Server-side stack used by the CI/CD pipelines for dev, UAT and production.
+# It runs pre-built images from GHCR; it never builds anything.
+#
+#   nginx  (frontend image) -> serves the React build, proxies /api /admin /static
+#   uvicorn (backend image) -> Django ASGI app on :8000
+#   postgres                -> database (swap for a managed DB by pointing DATABASE_URL elsewhere)
+#
+# The pipeline copies this file to DEPLOY_PATH on the server and runs it with:
+#   docker compose --project-name tup-<env> --env-file .env --env-file images.env \
+#     -f docker-compose.deploy.yml up -d
+#
+# .env        -> app configuration and secrets, maintained on the server by ops (never in git)
+# images.env  -> BACKEND_IMAGE / FRONTEND_IMAGE, written by the pipeline on every deploy
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-tup_portal}
+      POSTGRES_USER: ${POSTGRES_USER:-tup}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tup} -d ${POSTGRES_DB:-tup_portal}"]
+      interval: 5s
+      retries: 10
+
+  backend:
+    image: ${BACKEND_IMAGE:?BACKEND_IMAGE is written to images.env by the pipeline}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Always the bundled db service; overrides any DATABASE_URL in .env.
+      DATABASE_URL: postgres://${POSTGRES_USER:-tup}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-tup_portal}
+    # Overrides the image's default gunicorn CMD: serve the ASGI app with uvicorn.
+    command:
+      - sh
+      - -c
+      - >-
+        python manage.py migrate --noinput &&
+        python manage.py collectstatic --noinput &&
+        exec uvicorn config.asgi:application
+        --host 0.0.0.0 --port 8000
+        --workers $${UVICORN_WORKERS:-2}
+        --proxy-headers --forwarded-allow-ips='*'
+    volumes:
+      - media:/app/media
+    depends_on:
+      db:
+        condition: service_healthy
+
+  frontend:
+    image: ${FRONTEND_IMAGE:?FRONTEND_IMAGE is written to images.env by the pipeline}
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+    volumes:
+      - media:/srv/media:ro
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:
+  media:

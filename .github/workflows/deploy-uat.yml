@@ -1,0 +1,59 @@
+# Stage 4: every change on `uat` redeploys the UAT server (nginx + uvicorn)
+# with the images pinned in backend/deploy.uat and frontend/deploy.uat.
+# Changes normally arrive from promote-uat.yml.
+name: Deploy to UAT
+
+on:
+  push:
+    branches: [uat]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-uat
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Read deploy.uat
+    # Manual runs must be started from uat, so its deploy.uat files are used.
+    if: github.ref == 'refs/heads/uat'
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.tags.outputs.skip }}
+      backend_image: ${{ steps.tags.outputs.backend_image }}
+      frontend_image: ${{ steps.tags.outputs.frontend_image }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read pinned image tags
+        id: tags
+        run: |
+          backend="$(bash .github/scripts/read-image-tag.sh backend/deploy.uat)"
+          frontend="$(bash .github/scripts/read-image-tag.sh frontend/deploy.uat)"
+          if [[ -z "$backend" || -z "$frontend" ]]; then
+            echo "::warning::backend/deploy.uat and frontend/deploy.uat must both set IMAGE_TAG; UAT was not deployed."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          {
+            echo "skip=false"
+            echo "backend_image=${repo}-backend:${backend}"
+            echo "frontend_image=${repo}-frontend:${frontend}"
+          } >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: resolve
+    if: needs.resolve.outputs.skip == 'false'
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: uat
+      backend_image: ${{ needs.resolve.outputs.backend_image }}
+      frontend_image: ${{ needs.resolve.outputs.frontend_image }}
+    secrets: inherit

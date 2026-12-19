@@ -1,0 +1,100 @@
+# Stage 3: when backend/deploy.uat or frontend/deploy.uat changes on `dev`,
+# check that the pinned images exist and merge `dev` into `uat`.
+# The push to `uat` then triggers deploy-uat.yml.
+name: Promote dev to uat
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - backend/deploy.uat
+      - frontend/deploy.uat
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promote-uat
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote dev to uat
+    # Manual runs must be started from dev, so nothing else can reach uat this way.
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check PIPELINE_TOKEN
+        env:
+          HAS_TOKEN: ${{ secrets.PIPELINE_TOKEN != '' }}
+        run: |
+          if [[ "$HAS_TOKEN" != "true" ]]; then
+            echo "::error::Repository secret PIPELINE_TOKEN is not set. See docs/PIPELINES.md#5-one-time-setup"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.PIPELINE_TOKEN }}
+
+      - name: Read pinned image tags
+        id: tags
+        run: |
+          backend="$(bash .github/scripts/read-image-tag.sh backend/deploy.uat)"
+          frontend="$(bash .github/scripts/read-image-tag.sh frontend/deploy.uat)"
+          if [[ -z "$backend" || -z "$frontend" ]]; then
+            echo "::warning::backend/deploy.uat and frontend/deploy.uat must both set IMAGE_TAG; nothing promoted."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          {
+            echo "skip=false"
+            echo "backend_image=${repo}-backend:${backend}"
+            echo "frontend_image=${repo}-frontend:${frontend}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Verify images were built by the dev pipeline
+        if: steps.tags.outputs.skip == 'false'
+        env:
+          BACKEND_IMAGE: ${{ steps.tags.outputs.backend_image }}
+          FRONTEND_IMAGE: ${{ steps.tags.outputs.frontend_image }}
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          for image in "$BACKEND_IMAGE" "$FRONTEND_IMAGE"; do
+            if ! docker manifest inspect "$image" >/dev/null 2>&1; then
+              echo "::error::$image does not exist. Use a tag from a successful 'Deploy to dev' run."
+              exit 1
+            fi
+            echo "found $image"
+          done
+
+      - name: Merge dev into uat and push
+        if: steps.tags.outputs.skip == 'false'
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --exit-code --heads origin uat >/dev/null; then
+            git checkout -B uat origin/uat
+            if ! git merge --no-edit -m "chore(pipeline): promote dev ${GITHUB_SHA::7} to uat" "$GITHUB_SHA"; then
+              git merge --abort || true
+              echo "::error::dev conflicts with uat. Someone committed to uat directly; merge uat back into dev and try again."
+              exit 1
+            fi
+          else
+            echo "uat branch does not exist yet; creating it from ${GITHUB_SHA::7}"
+            git checkout -B uat "$GITHUB_SHA"
+          fi
+          git push origin HEAD:uat
+
+          {
+            echo "### 🚀 Promoted \`${GITHUB_SHA::7}\` to \`uat\`"
+            echo ""
+            echo "| Component | Image |"
+            echo "|---|---|"
+            echo "| backend | \`${{ steps.tags.outputs.backend_image }}\` |"
+            echo "| frontend | \`${{ steps.tags.outputs.frontend_image }}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
