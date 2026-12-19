@@ -17,3 +17,10 @@ frontend/dist/
 .DS_Store
 .idea/
 .vscode/
+
+# filled-in GitHub Environment secrets (templates are *.env.example)
+deploy/env-secrets/*.env
+deploy_dev
+deploy_uat
+deploy_prd
+known_hosts_*

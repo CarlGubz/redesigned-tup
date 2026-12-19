@@ -248,6 +248,15 @@ In **Settings → Environments**, create three environments named exactly **`dev
 | `DEPLOY_KNOWN_HOSTS` | Secret | Output of `ssh-keyscan` |
 | `APP_URL` | Variable (optional) | `https://uat.portal.example.edu`, shown as a link on the run |
 
+**Shortcut:** fill in a template and upload it with the [GitHub CLI](https://cli.github.com) instead of clicking through the UI:
+
+```bash
+cp deploy/env-secrets/dev.env.example deploy/env-secrets/dev.env   # filled-in copy is gitignored
+# edit the values; the SSH key and known_hosts are referenced by file path
+gh auth login
+bash deploy/set-env-secrets.sh dev                                  # creates the environment if needed
+```
+
 Recommended protections for **`prd`**:
 
 - **Required reviewers**: production deploys wait for an approval.
