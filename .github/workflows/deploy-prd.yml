@@ -1,0 +1,73 @@
+# Stage 5: every change on `main` (a direct push or a merged pull request)
+# redeploys production (nginx + uvicorn) with the images pinned in
+# backend/deploy.prd and frontend/deploy.prd.
+#
+# Add required reviewers to the `prd` GitHub Environment to make each
+# production deploy wait for a manual approval.
+name: Deploy to production
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-prd
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Read deploy.prd
+    # Manual runs must be started from main, so its deploy.prd files are used.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.tags.outputs.skip }}
+      backend_image: ${{ steps.tags.outputs.backend_image }}
+      frontend_image: ${{ steps.tags.outputs.frontend_image }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read pinned image tags
+        id: tags
+        run: |
+          backend="$(bash .github/scripts/read-image-tag.sh backend/deploy.prd)"
+          frontend="$(bash .github/scripts/read-image-tag.sh frontend/deploy.prd)"
+          if [[ -z "$backend" || -z "$frontend" ]]; then
+            echo "::warning::backend/deploy.prd and frontend/deploy.prd must both set IMAGE_TAG; production was not deployed."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          {
+            echo "skip=false"
+            echo "backend_image=${repo}-backend:${backend}"
+            echo "frontend_image=${repo}-frontend:${frontend}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Warn if production runs images UAT never ran
+        if: steps.tags.outputs.skip == 'false'
+        run: |
+          for svc in backend frontend; do
+            uat="$(bash .github/scripts/read-image-tag.sh "$svc/deploy.uat")"
+            prd="$(bash .github/scripts/read-image-tag.sh "$svc/deploy.prd")"
+            if [[ "$uat" != "$prd" ]]; then
+              echo "::warning file=$svc/deploy.prd::$svc deploy.prd ($prd) differs from deploy.uat ($uat). Check this image passed UAT."
+            fi
+          done
+
+  deploy:
+    needs: resolve
+    if: needs.resolve.outputs.skip == 'false'
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: prd
+      backend_image: ${{ needs.resolve.outputs.backend_image }}
+      frontend_image: ${{ needs.resolve.outputs.frontend_image }}
+    secrets: inherit

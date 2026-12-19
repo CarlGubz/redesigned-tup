@@ -8,7 +8,7 @@ A modern, unified website for the **Technological University of the Philippines 
 | **Frontend** | React 18 · TypeScript · Vite · Tailwind CSS · TanStack Query |
 | **Database** | PostgreSQL 16 (full-text search, row locking) |
 | **AI** | Works with any LLM provider (OpenAI, Azure OpenAI, Anthropic, Gemini, Ollama, any OpenAI-compatible API) plus a free **offline** mode |
-| **Deploy** | Docker Compose (Postgres + Gunicorn + Nginx) |
+| **Deploy** | Docker Compose (Postgres + Gunicorn + Nginx) locally; GitHub Actions to dev → UAT → production (Nginx + Uvicorn), see [docs/PIPELINES.md](docs/PIPELINES.md) |
 
 ---
 
@@ -423,6 +423,8 @@ npm run typecheck && npm run build
 
 ## 15. Production deployment checklist
 
+Deployments to dev, UAT and production are automated with GitHub Actions. See **[docs/PIPELINES.md](docs/PIPELINES.md)** for the branch flow, the `deploy.uat` / `deploy.prd` files and the one-time setup.
+
 - [ ] `DJANGO_DEBUG=false`, a long random `DJANGO_SECRET_KEY`, the real domain in `DJANGO_ALLOWED_HOSTS` / `CORS_ALLOWED_ORIGINS` / `DJANGO_CSRF_TRUSTED_ORIGINS`
 - [ ] HTTPS at the load balancer; set `SECURE_SSL_REDIRECT=true` and `SECURE_HSTS_SECONDS=31536000` once HTTPS is confirmed
 - [ ] Managed PostgreSQL with automated daily backups; strong DB password
@@ -431,7 +433,7 @@ npm run typecheck && npm run build
 - [ ] Choose the LLM provider and set a **spending limit** on its dashboard; tune `CHATBOT_RATE_LIMIT`
 - [ ] Data Privacy Act (RA 10173): publish the privacy notice, register with the NPC as required, set a retention period for enrollment documents
 - [ ] Monitoring: `/api/health/` uptime check; Sentry or Azure App Insights for errors
-- [ ] `GUNICORN_WORKERS` ≈ 2 × CPU cores + 1
+- [ ] `UVICORN_WORKERS` ≈ CPU cores on pipeline-deployed servers (`GUNICORN_WORKERS` ≈ 2 × CPU cores + 1 for the local Docker Compose stack)
 
 ---
 

@@ -1,0 +1,70 @@
+# Stage 1: every push to a `dev-**` branch is tested and, if green, merged into `dev`.
+# The push to `dev` then triggers deploy-dev.yml (and promote-uat.yml when a
+# deploy.uat file changed).
+#
+# Pushes use PIPELINE_TOKEN, not GITHUB_TOKEN: GitHub does not start workflows
+# from pushes made with GITHUB_TOKEN, so the chain would stop here.
+name: Merge dev-** into dev
+
+on:
+  push:
+    branches: ["dev-**"]
+
+permissions:
+  contents: read
+
+# One merge at a time, so two branches pushed together cannot race on `dev`.
+concurrency:
+  group: merge-into-dev
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  merge:
+    name: Merge ${{ github.ref_name }} into dev
+    needs: ci
+    runs-on: ubuntu-latest
+    env:
+      SOURCE_BRANCH: ${{ github.ref_name }}
+      SOURCE_SHA: ${{ github.sha }}
+    steps:
+      - name: Check PIPELINE_TOKEN
+        env:
+          HAS_TOKEN: ${{ secrets.PIPELINE_TOKEN != '' }}
+        run: |
+          if [[ "$HAS_TOKEN" != "true" ]]; then
+            echo "::error::Repository secret PIPELINE_TOKEN is not set. See docs/PIPELINES.md#5-one-time-setup"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+          fetch-depth: 0
+          token: ${{ secrets.PIPELINE_TOKEN }}
+
+      - name: Merge into dev and push
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          for attempt in 1 2 3; do
+            git fetch origin dev
+            git reset --hard origin/dev
+            # Fast-forward when possible, otherwise a merge commit.
+            if ! git merge --no-edit -m "chore(pipeline): merge ${SOURCE_BRANCH} into dev" "$SOURCE_SHA"; then
+              git merge --abort || true
+              echo "::error::${SOURCE_BRANCH} conflicts with dev. Merge or rebase dev into ${SOURCE_BRANCH}, resolve the conflicts, and push again."
+              exit 1
+            fi
+            if git push origin HEAD:dev; then
+              echo "### ✅ Merged \`${SOURCE_BRANCH}\` (\`${SOURCE_SHA::7}\`) into \`dev\`" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "dev moved while merging (attempt ${attempt}); retrying"
+            sleep $((attempt * 5))
+          done
+          echo "::error::Could not push to dev after 3 attempts"
+          exit 1

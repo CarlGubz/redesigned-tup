@@ -1,0 +1,8 @@
+# Frontend image pinned for UAT.
+#
+# Set IMAGE_TAG to the tag of a frontend image that is already deployed to dev.
+# Every "Deploy to dev" run prints the tags in its summary, e.g. IMAGE_TAG=sha-1a2b3c4
+# Leave it empty to keep this environment from deploying.
+#
+# See docs/PIPELINES.md for the full promotion flow.
+IMAGE_TAG=

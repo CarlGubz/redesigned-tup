@@ -1,0 +1,122 @@
+# Reusable deployment job: ships a backend + frontend image pair to one
+# environment's server over SSH and restarts nginx + uvicorn there.
+# Called by deploy-dev.yml, deploy-uat.yml and deploy-prd.yml; not run directly.
+name: _deploy (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: "GitHub Environment to deploy to: dev, uat or prd"
+        required: true
+        type: string
+      backend_image:
+        description: "Full backend image reference, e.g. ghcr.io/owner/repo-backend:sha-1a2b3c4"
+        required: true
+        type: string
+      frontend_image:
+        description: "Full frontend image reference"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  deploy:
+    name: Deploy to ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ vars.APP_URL }}
+    timeout-minutes: 20
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+      DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+      DEPLOY_ENV: ${{ inputs.environment }}
+      BACKEND_IMAGE: ${{ inputs.backend_image }}
+      FRONTEND_IMAGE: ${{ inputs.frontend_image }}
+      REGISTRY_USER: ${{ github.actor }}
+      REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check environment secrets
+        env:
+          HAS_KEY: ${{ secrets.DEPLOY_SSH_KEY != '' }}
+          HAS_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS != '' }}
+        run: |
+          missing=()
+          [[ -n "$DEPLOY_HOST" ]] || missing+=(DEPLOY_HOST)
+          [[ -n "$DEPLOY_USER" ]] || missing+=(DEPLOY_USER)
+          [[ -n "$DEPLOY_PATH" ]] || missing+=(DEPLOY_PATH)
+          [[ "$HAS_KEY" == "true" ]] || missing+=(DEPLOY_SSH_KEY)
+          [[ "$HAS_KNOWN_HOSTS" == "true" ]] || missing+=(DEPLOY_KNOWN_HOSTS)
+          if (( ${#missing[@]} )); then
+            echo "::error::Environment '${DEPLOY_ENV}' is missing secrets: ${missing[*]}. See docs/PIPELINES.md#5-one-time-setup"
+            exit 1
+          fi
+
+      - name: Verify images exist in the registry
+        run: |
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
+          for image in "$BACKEND_IMAGE" "$FRONTEND_IMAGE"; do
+            if ! docker manifest inspect "$image" >/dev/null 2>&1; then
+              echo "::error::Image not found in registry: $image"
+              exit 1
+            fi
+            echo "found $image"
+          done
+
+      - name: Configure SSH
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host target
+            HostName ${DEPLOY_HOST}
+            User ${DEPLOY_USER}
+            Port ${DEPLOY_PORT}
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            ServerAliveInterval 30
+          EOF
+
+      - name: Upload deployment files
+        run: |
+          ssh target "mkdir -p '${DEPLOY_PATH}'"
+          scp deploy/docker-compose.deploy.yml deploy/remote-deploy.sh "target:${DEPLOY_PATH}/"
+
+      - name: Restart nginx + uvicorn on the server
+        run: |
+          # The job's short-lived GITHUB_TOKEN lets the server pull the images.
+          # It is sent on stdin so it never appears in a command line.
+          echo "$REGISTRY_TOKEN" | ssh target \
+            "bash '${DEPLOY_PATH}/remote-deploy.sh' '${DEPLOY_ENV}' '${BACKEND_IMAGE}' '${FRONTEND_IMAGE}' '${REGISTRY_USER}'"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### ${{ job.status == 'success' && '✅' || '❌' }} ${DEPLOY_ENV} deployment"
+            echo ""
+            echo "| Component | Image |"
+            echo "|---|---|"
+            echo "| backend (uvicorn) | \`${BACKEND_IMAGE}\` |"
+            echo "| frontend (nginx) | \`${FRONTEND_IMAGE}\` |"
+            echo ""
+            echo "Commit: \`${{ github.sha }}\` on \`${{ github.ref_name }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
